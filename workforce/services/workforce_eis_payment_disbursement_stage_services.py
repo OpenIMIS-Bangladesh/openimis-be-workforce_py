@@ -117,9 +117,11 @@ class WorkforceEisPaymentDisbursementStageServices(BaseService):
 
             calculation_start_date = None
             day_inclusive_calculation= True
-            exists_in_stage = WorkforceEisPaymentDisbursementStage.objects.filter(beneficiary_id=workforce_eis_payment_process.beneficiary_id, is_deleted=False).first()
+            exists_in_stage = WorkforceEisPaymentDisbursementStage.objects.filter(beneficiary_id=workforce_eis_payment_process.beneficiary_id, is_deleted=False).order_by('year', 'month_index').first()
             #FIRST DISBURSEMENT ARREAR CALCULATION NUMBER OF MONTHS ================
-            if exists_in_stage is None:
+            first_disbursement_ym= exists_in_stage.year * 100 + exists_in_stage.month_index
+            selected_ym= year * 100 + month
+            if exists_in_stage is None or selected_ym<first_disbursement_ym:
                 day_inclusive_calculation= True
                 if workforce_application.application_type == "disabilityAssistance":
                     doctor_json = json.loads(
