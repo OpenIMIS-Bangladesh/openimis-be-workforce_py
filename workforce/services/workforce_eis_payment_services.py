@@ -552,91 +552,91 @@ class WorkforceEisPaymentServices(BaseService):
             return "Success"
         # return "Success"
 
-    def update_payment_by_association(self, user, data):
-        try:
-            association_id = extract_uuid(data["association_id"])
-            payment_process_ids = data["payment_process_ids"]
-
-            increment_percent = safe_decimal(data["increment"]) if "increment" in data else 0
-            decrement_percent = safe_decimal(data["decrement"]) if "decrement" in data else 0
-
-            increment_effective_date = data["increment_date"]
-            decrement_effective_date = data["decrement_date"]
-
-            current_date = date.today()
-
-            def month_difference(start_date, end_date):
-                return (end_date.year - start_date.year) * 12 + (end_date.month - start_date.month)
-
-            for payment_process_id in payment_process_ids:
-                process_id = extract_uuid(payment_process_id)
-
-                payment_process_instance = WorkforceEisPaymentProcess.objects.filter(
-                    id=process_id
-                ).first()
-
-                if not payment_process_instance:
-                    continue
-
-                last_payment= WorkforceEisPaymentDisbursementStage.objects.filter(beneficiary_id=payment_process_instance.beneficiary_id, is_deleted=False).order_by("-year", "-month_index").first()
-                base_amount = safe_decimal(payment_process_instance.payable_amount)
-
-                increment_amount = base_amount * (increment_percent / 100)
-                decrement_amount = base_amount * (decrement_percent / 100)
-
-                if last_payment is None:
-                    increment_months= 1
-                    decrement_months= 1
-                else:
-                    last_payment_date = (
-                        date(last_payment.year, last_payment.month_index, 1)
-                        if last_payment else None
-                    )
-
-
-                    # convert string to date if needed
-                    inc_date = datetime.strptime(increment_effective_date,
-                                                 "%Y-%m-%d").date() if increment_effective_date != "" else None
-                    dec_date = datetime.strptime(decrement_effective_date,
-                                                 "%Y-%m-%d").date() if decrement_effective_date != "" else None
-
-                    # months calculation
-                    current_date= last_payment_date
-                    increment_months = max(month_difference(inc_date, current_date), 0) if inc_date is not None else 0  # calculate upto previous month becouse current months payable is already incremented
-                    decrement_months = max(month_difference(dec_date, current_date), 0) if dec_date is not None else 0
-
-                    # arrear calculations
-                    arrear_increment = round_three(increment_months * increment_amount) if increment_months != 0 else round_three(increment_amount)
-                    arrear_decrement = round_three(decrement_months * decrement_amount) if decrement_months != 0 else round_three(decrement_amount)
-
-                    if increment_months != 0 and decrement_months != 0:
-                        payment_process_instance.arrear_amount = arrear_increment - arrear_decrement
-                        payment_process_instance.arrear_payment_month = current_date.month  # because current month payment is already incremented payment. In advice need to calculate until prev month
-                        payment_process_instance.arrear_payment_year = current_date.year
-
-                payment_process_instance.payable_amount = round_three(
-                    safe_decimal(payment_process_instance.payable_amount) + increment_amount - decrement_amount)
-
-                try:
-                    payment_process_instance.save(username=user.username)
-                except Exception as e:
-                    continue
-            # payments= WorkforceEisPaymentProcess.objects.filter(workforce_application__employee_factory__all_association_id=association_id).exclude(beneficiary_status__in=["closed"])
-            # today = date.today()
-            # for payment in payments:
-            #     payable_amount= payment.payable_amount
-            #     payment.payable_amount = round_three(safe_decimal(payable_amount) + (safe_decimal(payable_amount) * (increment_percent/100)) - (safe_decimal(payable_amount) * (decrement_percent/100))) if increment_percent>0 or decrement_percent>0 else payable_amount
-            #     payment.increment_amount = round_three(safe_decimal(payable_amount) * (increment_percent/100)) if increment_percent>0 else None
-            #     payment.decrement_amount = round_three(safe_decimal(payable_amount) * (increment_percent/100)) if decrement_percent>0 else None
-            #     payment.increment_date = today if increment_percent>0 else None
-            #     payment.decrement_date = today if decrement_percent>0 else None
-            #     try:
-            #         payment.save(username=user.username)
-            #     except Exception as e:
-            #         continue
-
-        except Exception as e:
-            return e
+    # def update_payment_by_association(self, user, data):
+    #     try:
+    #         association_id = extract_uuid(data["association_id"])
+    #         payment_process_ids = data["payment_process_ids"]
+    #
+    #         increment_percent = safe_decimal(data["increment"]) if "increment" in data else 0
+    #         decrement_percent = safe_decimal(data["decrement"]) if "decrement" in data else 0
+    #
+    #         increment_effective_date = data["increment_date"]
+    #         decrement_effective_date = data["decrement_date"]
+    #
+    #         current_date = date.today()
+    #
+    #         def month_difference(start_date, end_date):
+    #             return (end_date.year - start_date.year) * 12 + (end_date.month - start_date.month)
+    #
+    #         for payment_process_id in payment_process_ids:
+    #             process_id = extract_uuid(payment_process_id)
+    #
+    #             payment_process_instance = WorkforceEisPaymentProcess.objects.filter(
+    #                 id=process_id
+    #             ).first()
+    #
+    #             if not payment_process_instance:
+    #                 continue
+    #
+    #             last_payment= WorkforceEisPaymentDisbursementStage.objects.filter(beneficiary_id=payment_process_instance.beneficiary_id, is_deleted=False).order_by("-year", "-month_index").first()
+    #             base_amount = safe_decimal(payment_process_instance.payable_amount)
+    #
+    #             increment_amount = base_amount * (increment_percent / 100)
+    #             decrement_amount = base_amount * (decrement_percent / 100)
+    #
+    #             if last_payment is None:
+    #                 increment_months= 1
+    #                 decrement_months= 1
+    #             else:
+    #                 last_payment_date = (
+    #                     date(last_payment.year, last_payment.month_index, 1)
+    #                     if last_payment else None
+    #                 )
+    #
+    #
+    #                 # convert string to date if needed
+    #                 inc_date = datetime.strptime(increment_effective_date,
+    #                                              "%Y-%m-%d").date() if increment_effective_date != "" else None
+    #                 dec_date = datetime.strptime(decrement_effective_date,
+    #                                              "%Y-%m-%d").date() if decrement_effective_date != "" else None
+    #
+    #                 # months calculation
+    #                 current_date= last_payment_date
+    #                 increment_months = max(month_difference(inc_date, current_date), 0) if inc_date is not None else 0  # calculate upto previous month becouse current months payable is already incremented
+    #                 decrement_months = max(month_difference(dec_date, current_date), 0) if dec_date is not None else 0
+    #
+    #                 # arrear calculations
+    #                 arrear_increment = round_three(increment_months * increment_amount) if increment_months != 0 else round_three(increment_amount)
+    #                 arrear_decrement = round_three(decrement_months * decrement_amount) if decrement_months != 0 else round_three(decrement_amount)
+    #
+    #                 if increment_months != 0 and decrement_months != 0:
+    #                     payment_process_instance.arrear_amount = arrear_increment - arrear_decrement
+    #                     payment_process_instance.arrear_payment_month = current_date.month  # because current month payment is already incremented payment. In advice need to calculate until prev month
+    #                     payment_process_instance.arrear_payment_year = current_date.year
+    #
+    #             payment_process_instance.payable_amount = round_three(
+    #                 safe_decimal(payment_process_instance.payable_amount) + increment_amount - decrement_amount)
+    #
+    #             try:
+    #                 payment_process_instance.save(username=user.username)
+    #             except Exception as e:
+    #                 continue
+    #         # payments= WorkforceEisPaymentProcess.objects.filter(workforce_application__employee_factory__all_association_id=association_id).exclude(beneficiary_status__in=["closed"])
+    #         # today = date.today()
+    #         # for payment in payments:
+    #         #     payable_amount= payment.payable_amount
+    #         #     payment.payable_amount = round_three(safe_decimal(payable_amount) + (safe_decimal(payable_amount) * (increment_percent/100)) - (safe_decimal(payable_amount) * (decrement_percent/100))) if increment_percent>0 or decrement_percent>0 else payable_amount
+    #         #     payment.increment_amount = round_three(safe_decimal(payable_amount) * (increment_percent/100)) if increment_percent>0 else None
+    #         #     payment.decrement_amount = round_three(safe_decimal(payable_amount) * (increment_percent/100)) if decrement_percent>0 else None
+    #         #     payment.increment_date = today if increment_percent>0 else None
+    #         #     payment.decrement_date = today if decrement_percent>0 else None
+    #         #     try:
+    #         #         payment.save(username=user.username)
+    #         #     except Exception as e:
+    #         #         continue
+    #
+    #     except Exception as e:
+    #         return e
 
     def update_beneficiary_bank(self, user, data):
 
@@ -756,5 +756,52 @@ class WorkforceEisPaymentServices(BaseService):
                 payment_process_instance.arrear_payment_month = today.month - 1
                 payment_process_instance.arrear_payment_year = today.year
                 payment_process_instance.save(username=self.user.username)
+        except Exception as e:
+            return e
+
+
+    def update_payment_by_association(self, user, data):
+        try:
+            association_id = extract_uuid(data["association_id"])
+            payment_process_ids = data["payment_process_ids"]
+
+            increment_percent = safe_decimal(data["increment"]) if "increment" in data else 0
+            decrement_percent = safe_decimal(data["decrement"]) if "decrement" in data else 0
+
+            increment_effective_date = data["increment_date"]
+            decrement_effective_date = data["decrement_date"]
+
+
+            for payment_process_id in payment_process_ids:
+                process_id = extract_uuid(payment_process_id)
+
+                payment_process_instance = WorkforceEisPaymentProcess.objects.filter(
+                    id=process_id
+                ).first()
+
+                base_amount = safe_decimal(payment_process_instance.payable_amount)
+
+                increment_amount = base_amount * (increment_percent / 100)
+                decrement_amount = base_amount * (decrement_percent / 100)
+
+
+                # convert string to date if needed
+                inc_date = datetime.strptime(increment_effective_date,
+                                             "%Y-%m-%d").date() if increment_effective_date != "" else None
+                dec_date = datetime.strptime(decrement_effective_date,
+                                             "%Y-%m-%d").date() if decrement_effective_date != "" else None
+
+                payment_process_instance.payable_amount = round_three(
+                    safe_decimal(payment_process_instance.payable_amount) + increment_amount - decrement_amount)
+
+                payment_process_instance.increment_date = inc_date
+                payment_process_instance.decrement_date = dec_date
+                payment_process_instance.increment_amount = round_three(increment_amount) if increment_percent>0 else None
+                payment_process_instance.decrement_amount = round_three(decrement_amount) if decrement_percent>0 else None
+
+                try:
+                    payment_process_instance.save(username=user.username)
+                except Exception as e:
+                    continue
         except Exception as e:
             return e
