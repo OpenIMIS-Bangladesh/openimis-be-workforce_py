@@ -119,7 +119,7 @@ class WorkforceEisPaymentDisbursementStageServices(BaseService):
             day_inclusive_calculation= True
             exists_in_stage = WorkforceEisPaymentDisbursementStage.objects.filter(beneficiary_id=workforce_eis_payment_process.beneficiary_id, is_deleted=False).order_by('year', 'month_index').first()
             #FIRST DISBURSEMENT ARREAR CALCULATION NUMBER OF MONTHS ================
-            first_disbursement_ym= exists_in_stage.year * 100 + exists_in_stage.month_index
+            first_disbursement_ym= exists_in_stage.year * 100 + exists_in_stage.month_index if exists_in_stage is not None else 0
             selected_ym= year * 100 + month
             if exists_in_stage is None or selected_ym<first_disbursement_ym:
                 day_inclusive_calculation= True
