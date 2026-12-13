@@ -225,7 +225,7 @@ class WorkforceEisPaymentDisbursementStageServices(BaseService):
                 )
 
 
-                if workforce_eis_payment_process.increment_date is not None:
+                if workforce_eis_payment_process.increment_date is not None and not workforce_eis_payment_process.increment_or_decrement_processed:
                     increment_target_date = workforce_eis_payment_process.increment_date
                     increment_year_month= int(f"{increment_target_date.year}{increment_target_date.month:02d}")
                     target_year_month= int(f"{target_date.year}{target_date.month:02d}")
@@ -254,7 +254,7 @@ class WorkforceEisPaymentDisbursementStageServices(BaseService):
                         paid_amount += added_amount
 
 
-                if workforce_eis_payment_process.decrement_date is not None:
+                if workforce_eis_payment_process.decrement_date is not None and not workforce_eis_payment_process.increment_or_decrement_processed:
                     decrement_target_date = workforce_eis_payment_process.decrement_date
                     decrement_year_month= int(f"{decrement_target_date.year}{decrement_target_date.month:02d}")
                     target_year_month= int(f"{target_date.year}{target_date.month:02d}")
@@ -316,6 +316,13 @@ class WorkforceEisPaymentDisbursementStageServices(BaseService):
                 serial_number = workforce_eis_payment_process.serial_number,
                 installment_number= installment_count or None
             )
+
+            #mark that, the increment has been processed
+            try:
+                workforce_eis_payment_process.increment_or_decrement_processed= True
+                workforce_eis_payment_process.save(username=user.username)
+            except Exception as e:
+                continue
             try:
                 new_stage.save(username=user.username)
                 if workforce_eis_payment_process.beneficiary_status=="hold":
@@ -358,7 +365,8 @@ class WorkforceEisPaymentDisbursementStageServices(BaseService):
                         live_check_remarks=None,
                         payable_amount=workforce_eis_payment_process.payable_amount,
                         phone_number=workforce_eis_payment_process.phone_number,
-                        serial_number=workforce_eis_payment_process.serial_number
+                        serial_number=workforce_eis_payment_process.serial_number,
+                        increment_or_decrement_processed= True
                     )
 
                     try:

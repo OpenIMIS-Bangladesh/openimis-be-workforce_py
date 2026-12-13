@@ -1539,6 +1539,7 @@ class WorkforceEisPaymentProcess(HistoryModel):
     noa_confirmed= models.BooleanField(default=False, null=True)
     noa_blocked= models.BooleanField(default=False, null=True)
     serial_number= models.IntegerField(default=0, blank=True, null=True)
+    increment_or_decrement_processed= models.BooleanField(default=False)
 
     class Meta:
         managed = True

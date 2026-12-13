@@ -798,6 +798,7 @@ class WorkforceEisPaymentServices(BaseService):
                 payment_process_instance.decrement_date = dec_date
                 payment_process_instance.increment_amount = round_three(increment_amount) if increment_percent>0 else None
                 payment_process_instance.decrement_amount = round_three(decrement_amount) if decrement_percent>0 else None
+                payment_process_instance.increment_or_decrement_processed=False
 
                 try:
                     payment_process_instance.save(username=user.username)
