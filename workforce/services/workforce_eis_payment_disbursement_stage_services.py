@@ -260,6 +260,7 @@ class WorkforceEisPaymentDisbursementStageServices(BaseService):
                     decrement_target_date = workforce_eis_payment_process.decrement_date
                     decrement_year_month= int(f"{decrement_target_date.year}{decrement_target_date.month:02d}")
                     target_year_month= int(f"{target_date.year}{target_date.month:02d}")
+                    calculation_start_date_year_month = int(f"{calculation_start_date.year}{calculation_start_date.month:02d}")
                     if decrement_year_month <= target_year_month and increment_year_month >= calculation_start_date_year_month:
                         #add decremented amount to total amount for non-decremental months
                         dec_rd = relativedelta(decrement_target_date, calculation_start_date)
