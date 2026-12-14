@@ -242,16 +242,17 @@ class WorkforceEisPaymentDisbursementStageServices(BaseService):
                         paid_amount -= deducted_amount
 
                         #add incremented amount to total amount for incremented months
-                        inc_rd = relativedelta(target_date, increment_target_date)
-                        after_increment_months = inc_rd.years * 12 + inc_rd.months
-                        inc_fraction = inc_rd.days / \
-                                       monthrange(increment_target_date.year, increment_target_date.month)[1]
-                        after_increment_months_gone = after_increment_months + inc_fraction
-                        added_amount = (
-                                safe_decimal(str(after_increment_months_gone)) *
-                                safe_decimal(workforce_eis_payment_process.increment_amount)
-                        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                        paid_amount += added_amount
+                        #commented out because you do not need to add... the salary is already incremented
+                        # inc_rd = relativedelta(target_date, increment_target_date)
+                        # after_increment_months = inc_rd.years * 12 + inc_rd.months
+                        # inc_fraction = inc_rd.days / \
+                        #                monthrange(increment_target_date.year, increment_target_date.month)[1]
+                        # after_increment_months_gone = after_increment_months + inc_fraction
+                        # added_amount = (
+                        #         safe_decimal(str(after_increment_months_gone)) *
+                        #         safe_decimal(workforce_eis_payment_process.increment_amount)
+                        # ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                        # paid_amount += added_amount
 
 
                 if workforce_eis_payment_process.decrement_date is not None and not workforce_eis_payment_process.increment_or_decrement_processed:
@@ -271,15 +272,15 @@ class WorkforceEisPaymentDisbursementStageServices(BaseService):
                         paid_amount += added_amount
 
                         #deduct decremented amount from total amount for decremental months
-                        dec_rd = relativedelta(decrement_target_date, calculation_start_date)
-                        after_decrement_months = dec_rd.years * 12 + dec_rd.months
-                        dec_fraction = dec_rd.days / monthrange(decrement_target_date.year, decrement_target_date.month)[1]
-                        after_decrement_months_gone = after_decrement_months + dec_fraction
-                        deducted_amount = (
-                                safe_decimal(str(after_decrement_months_gone)) *
-                                safe_decimal(workforce_eis_payment_process.decrement_amount)
-                        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                        paid_amount -= deducted_amount
+                        # dec_rd = relativedelta(decrement_target_date, calculation_start_date)
+                        # after_decrement_months = dec_rd.years * 12 + dec_rd.months
+                        # dec_fraction = dec_rd.days / monthrange(decrement_target_date.year, decrement_target_date.month)[1]
+                        # after_decrement_months_gone = after_decrement_months + dec_fraction
+                        # deducted_amount = (
+                        #         safe_decimal(str(after_decrement_months_gone)) *
+                        #         safe_decimal(workforce_eis_payment_process.decrement_amount)
+                        # ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                        # paid_amount -= deducted_amount
 
 
 
