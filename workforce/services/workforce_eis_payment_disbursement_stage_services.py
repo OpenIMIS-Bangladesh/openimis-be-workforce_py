@@ -229,10 +229,10 @@ class WorkforceEisPaymentDisbursementStageServices(BaseService):
                     increment_target_date = workforce_eis_payment_process.increment_date
                     increment_year_month= int(f"{increment_target_date.year}{increment_target_date.month:02d}")
                     target_year_month= int(f"{target_date.year}{target_date.month:02d}")
-                    calculation_start_date_year_month= int(f"{calculation_start_date.year}{calculation_start_date.month:02d}")
+                    calculation_start_date_year_month= int(f"{pay_from_date.year}{pay_from_date.month:02d}")
                     if increment_year_month <= target_year_month and increment_year_month >= calculation_start_date_year_month:
                         #Cancel out incremented amount from total amount for non-incremented months
-                        inc_rd = relativedelta(increment_target_date, calculation_start_date)
+                        inc_rd = relativedelta(increment_target_date, pay_from_date)
                         before_increment_months = inc_rd.years * 12 + inc_rd.months
                         inc_fraction = inc_rd.days / monthrange(increment_target_date.year, increment_target_date.month)[1]
                         before_increment_months_gone = before_increment_months + inc_fraction
@@ -260,10 +260,10 @@ class WorkforceEisPaymentDisbursementStageServices(BaseService):
                     decrement_target_date = workforce_eis_payment_process.decrement_date
                     decrement_year_month= int(f"{decrement_target_date.year}{decrement_target_date.month:02d}")
                     target_year_month= int(f"{target_date.year}{target_date.month:02d}")
-                    calculation_start_date_year_month = int(f"{calculation_start_date.year}{calculation_start_date.month:02d}")
+                    calculation_start_date_year_month = int(f"{pay_from_date.year}{pay_from_date.month:02d}")
                     if decrement_year_month <= target_year_month and increment_year_month >= calculation_start_date_year_month:
                         #add decremented amount to total amount for non-decremental months
-                        dec_rd = relativedelta(decrement_target_date, calculation_start_date)
+                        dec_rd = relativedelta(decrement_target_date, pay_from_date)
                         before_decrement_months = dec_rd.years * 12 + dec_rd.months
                         dec_fraction = dec_rd.days / monthrange(decrement_target_date.year, decrement_target_date.month)[1]
                         before_decrement_months_gone = before_decrement_months + dec_fraction
