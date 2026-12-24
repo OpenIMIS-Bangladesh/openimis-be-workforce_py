@@ -17,7 +17,7 @@ from workforce.models import WorkforceAssociation, WorkforceOrganizationEmployee
 from .helper_service import create_application_movement, cf_and_eis_application_movement_to_factory_admin, dependent_uuid_to_base64
 from django.db.models import Q
 from location.models import Location
-from django.db import models
+from django.db import models, transaction
 from django.core.files.storage import default_storage
 
 from .workforce_employee_dependent_services import WorkforceEmployeeDependentServices
@@ -28,6 +28,24 @@ logger = logging.getLogger(__name__)
 def extract_uuid(encoded_str):
     decoded = base64.b64decode(encoded_str).decode()
     return decoded.split(":")[1]
+
+
+def safe_extract_uuid(value):
+    if not value:
+        return None
+    val_str = str(value).strip()
+    if not val_str:
+        return None
+    try:
+        decoded = base64.b64decode(val_str).decode()
+        if ":" in decoded:
+            return decoded.split(":", 1)[1]
+    except Exception:
+        pass
+    # Handle already-decoded UUID strings gracefully
+    if len(val_str) == 36 and val_str.count("-") == 4:
+        return val_str
+    return None
 
 def check_death_application_duplicacy(application=None, user=None):
     if application is None:
@@ -528,188 +546,251 @@ class WorkforceApplicationServices(BaseService):
                 # if application_instance.application_type in has_dependent_application_types:
                 # if len(incoming_ids)>0 and application_status not in  ["new", "draft"]:
                 #     WorkforceEmployeeBankingInfo.objects.filter(application= application_instance).exclude(dependent_id__in=incoming_ids).delete()
+                # Resolve and deduplicate dependent bank entries before writing (B1-B3)
+                resolved_entries = []
+                chosen_by_dep_id = {}
                 for bank_data in all_bank_data:
-                    bank_info_id= None;
+                    if not isinstance(bank_data, dict):
+                        continue
                     if bank_data.get("applicant_type") == "dependent":
-                        try:
-                            # dependent_id_decoded= extract_uuid(bank_data.get("dependentId"))
-                            dependent_nid= bank_data.get("dependentNid")
-                            # dependent = WorkforceEmployeeDependent.objects.get(id=dependent_id_decoded)
-                            dependent = WorkforceEmployeeDependent.objects.filter(workforce_application=application_instance, nid=dependent_nid).first()
-                        except WorkforceEmployeeDependent.DoesNotExist:
+                        dependent = None
+                        matched_by_uuid = False
+                        dep_uuid = safe_extract_uuid(bank_data.get("dependentId"))
+                        if dep_uuid:
+                            dependent = WorkforceEmployeeDependent.objects.filter(
+                                workforce_application=application_instance,
+                                id=dep_uuid
+                            ).first()
+                            if dependent is not None:
+                                matched_by_uuid = True
+                        if dependent is None:
+                            dependent_nid = bank_data.get("dependentNid")
+                            if dependent_nid:
+                                dependent = WorkforceEmployeeDependent.objects.filter(
+                                    workforce_application=application_instance,
+                                    nid=dependent_nid
+                                ).first()
+                        if dependent is None:
+                            logger.warning(
+                                f"Skipping bank entry for application {application_id}: "
+                                f"dependent not found (dependentId={bank_data.get('dependentId')}, "
+                                f"dependentNid={bank_data.get('dependentNid')})"
+                            )
                             continue
 
-                        holder_type = bank_data.get("accountHolderType")
-                        if holder_type != "select_from_another_dependent" and holder_type != "other":
-                            bank_id_decoded = extract_uuid(bank_data.get("branch", {}).get("id"))
+                        dep_key = str(dependent.id)
+                        if dep_key in chosen_by_dep_id:
+                            existing_idx, existing_by_uuid = chosen_by_dep_id[dep_key]
+                            if matched_by_uuid and not existing_by_uuid:
+                                logger.warning(
+                                    f"Duplicate bank entry for dependent {dep_key} in application {application_id}; "
+                                    f"preferring UUID-matched entry over earlier NID fallback entry."
+                                )
+                                resolved_entries[existing_idx] = None
+                                chosen_by_dep_id[dep_key] = (len(resolved_entries), True)
+                                resolved_entries.append((bank_data, dependent))
+                            else:
+                                logger.warning(
+                                    f"Skipping duplicate bank entry for dependent {dep_key} in application {application_id}."
+                                )
+                            continue
 
-                        if holder_type == "select_from_another_dependent":
-                            try:
-                                parent_id = bank_data.get("parentDependentId", {}).get("id")
-                                parent_nid= None
-                                for parent_data in all_bank_data:
-                                    if parent_data.get("dependentId") == parent_id:
-                                        parent_nid= parent_data.get("dependentNid")
-                                parent = WorkforceEmployeeDependent.objects.filter(workforce_application=application_instance, nid=parent_nid).first()
-                            except Exception as e:
-                                logger.error(
-                                    f"Unknown error: {e}")
+                        chosen_by_dep_id[dep_key] = (len(resolved_entries), matched_by_uuid)
+                        resolved_entries.append((bank_data, dependent))
+                    else:
+                        resolved_entries.append((bank_data, None))
 
-                            try:
-                                dependent.bank = parent.bank
-                                dependent.bank_account_no = parent.bank_account_no
-                                dependent.routing_number = parent.routing_number
-                                dependent.bank_account_holder_name = parent.bank_account_holder_name
-                                dependent.parent_dependent = parent
-                            except Exception as e:
-                                continue
+                for item_pair in resolved_entries:
+                    if item_pair is None:
+                        continue
+                    bank_data, dependent = item_pair
+                    bank_info_id = None
+                    try:
+                        with transaction.atomic():
+                            if bank_data.get("applicant_type") == "dependent":
+                                if dependent is None:
+                                    continue
 
-                        else:
-                            try:
-                                dependent.bank = Bank.objects.get(id=bank_id_decoded)
-                            except:
-                                continue
+                                holder_type = bank_data.get("accountHolderType")
+                                if holder_type != "select_from_another_dependent" and holder_type != "other":
+                                    bank_id_decoded = extract_uuid(bank_data.get("branch", {}).get("id"))
 
-                            dependent.bank_account_no = bank_data.get("accountNumber")
-                            dependent.routing_number = bank_data.get("routingNumber", None)
-                            dependent.bank_account_holder_name = bank_data.get("accountHolderName")
+                                if holder_type == "select_from_another_dependent":
+                                    parent = None
+                                    try:
+                                        raw_parent = bank_data.get("parentDependentId")
+                                        parent_id = raw_parent.get("id") if isinstance(raw_parent, dict) else raw_parent
+                                        parent_uuid = safe_extract_uuid(parent_id)
+                                        if parent_uuid:
+                                            parent = WorkforceEmployeeDependent.objects.filter(
+                                                workforce_application=application_instance,
+                                                id=parent_uuid
+                                            ).first()
+                                        if parent is None:
+                                            parent_nid = None
+                                            for parent_data in all_bank_data:
+                                                if isinstance(parent_data, dict) and (
+                                                    parent_data.get("dependentId") == parent_id
+                                                    or parent_data.get("id") == parent_id
+                                                ):
+                                                    parent_nid = parent_data.get("dependentNid")
+                                                    break
+                                            if parent_nid:
+                                                parent = WorkforceEmployeeDependent.objects.filter(
+                                                    workforce_application=application_instance,
+                                                    nid=parent_nid
+                                                ).first()
+                                    except Exception as e:
+                                        logger.error(f"Unknown error resolving parent dependent: {e}")
 
-                            if holder_type == "other":
-                                dependent.account_holder_relation_with_dependent = bank_data.get(
-                                    "relationshipWithAccountHolder")
-                                dependent.account_holder_dob = bank_data.get("otherAccountHolderDob")
-                                dependent.account_holder_nid = bank_data.get("otherAccountHolderNid")
+                                    if parent is None:
+                                        logger.warning(
+                                            f"Skipping select_from_another_dependent bank entry for dependent "
+                                            f"{dependent.id} in application {application_id}: parent not found."
+                                        )
+                                        continue
 
-                        dependent.account_holder_type = holder_type
-                        workforce_employee = WorkforceEmployee.objects.get(
-                            id=application_instance.workforce_employee.id)
+                                    dependent.bank = parent.bank
+                                    dependent.bank_account_no = parent.bank_account_no
+                                    dependent.routing_number = parent.routing_number
+                                    dependent.bank_account_holder_name = parent.bank_account_holder_name
+                                    dependent.parent_dependent = parent
 
-                        banking_info = WorkforceEmployeeBankingInfo.objects.filter(dependant=dependent).first()
-                        if banking_info:
-                            update_banking_info = WorkforceEmployeeBankingInfo.objects.get(id=banking_info.id)
-                            update_banking_info.dependant = dependent
-                            update_banking_info.type = "dependent"
-                            update_banking_info.employee = workforce_employee
-                            update_banking_info.name_bn = dependent.name_bn
-                            update_banking_info.name_en = dependent.name_en
-                            update_banking_info.application = application_instance
-                            update_banking_info.account_holder_name = dependent.bank_account_holder_name
-                            update_banking_info.account_no = dependent.bank_account_no
-                            update_banking_info.routing_number = dependent.routing_number
-                            update_banking_info.branch = dependent.bank
-                            update_banking_info.nid = dependent.nid if dependent.nid else dependent.account_holder_nid,
-                            update_banking_info.date_of_birth = dependent.account_holder_dob
-                            update_banking_info.status = "active"
-                            update_banking_info.amount = "1" if banking_info.amount == "0" or banking_info.amount == None else "0"
-                            update_banking_info.relation_with_dependent = dependent.account_holder_relation_with_dependent
-                            update_banking_info.nid = dependent.account_holder_nid
-                            update_banking_info.account_holder_type = holder_type
-                            update_banking_info.parent_dependent = dependent.parent_dependent if dependent.parent_dependent else None
-                            try:
-                                update_banking_info.save(username=self.user.username)
-                                bank_info_id= update_banking_info.id
-                            except Exception as e:
-                                continue
+                                else:
+                                    dependent.bank = Bank.objects.get(id=bank_id_decoded)
+                                    dependent.bank_account_no = bank_data.get("accountNumber")
+                                    dependent.routing_number = bank_data.get("routingNumber", None)
+                                    dependent.bank_account_holder_name = bank_data.get("accountHolderName")
 
-                        else:
-                            banking_info = WorkforceEmployeeBankingInfo(
-                                dependant=dependent,
-                                type="dependent",
-                                employee=workforce_employee,
-                                name_bn=dependent.name_bn,
-                                name_en=dependent.name_en,
-                                application=application_instance,
-                                account_holder_name=dependent.bank_account_holder_name,
-                                account_no=dependent.bank_account_no,
-                                routing_number=dependent.routing_number,
-                                branch=dependent.bank,
-                                nid=dependent.nid if dependent.nid else dependent.account_holder_nid,
-                                date_of_birth=dependent.account_holder_dob,
-                                status="active",
-                                relation_with_dependent=dependent.account_holder_relation_with_dependent,
-                                account_holder_type=holder_type,
-                                parent_dependent=dependent.parent_dependent if dependent.parent_dependent else None
-                            )
-                            banking_info.save(username=self.user.username)
-                            bank_info_id= banking_info.id
-                        # dependent.dummy_field =
-                        #     "1" if dependent.dummy_field == "0" or dependent.dummy_field is None else "0"
-                        try:
-                            dependent.save(username=self.user.username)
-                            attachments = bank_data.get("attachments", [])
-                            if attachments and attachments != "[{}]":
-                                for attr in attachments:
-                                    files = attr.get("files", [])
-                                    document_type = attr.get("documentType", "")  # Extract from parent object
-                                    file_data = [
-                                        {
-                                            "file_url": info.get("url"),
-                                            "file_path": info.get("path"),
-                                            "document_type": document_type
-                                        }
-                                        for info in files
-                                    ]
-                                    for item in file_data:
-                                        try:
-                                            document = WorkforceDocument.objects.filter(path=item.get("file_path"),
-                                                                                            url=item.get(
-                                                                                                "file_url")).first()
-                                        except WorkforceDocument.DoesNotExist:
-                                            continue
-                                        try:
+                                    if holder_type == "other":
+                                        dependent.account_holder_relation_with_dependent = bank_data.get(
+                                            "relationshipWithAccountHolder")
+                                        dependent.account_holder_dob = bank_data.get("otherAccountHolderDob")
+                                        dependent.account_holder_nid = bank_data.get("otherAccountHolderNid")
+
+                                dependent.account_holder_type = holder_type
+                                workforce_employee = WorkforceEmployee.objects.get(
+                                    id=application_instance.workforce_employee.id)
+
+                                banking_info = WorkforceEmployeeBankingInfo.objects.filter(dependant=dependent).first()
+                                if banking_info:
+                                    update_banking_info = WorkforceEmployeeBankingInfo.objects.get(id=banking_info.id)
+                                    update_banking_info.dependant = dependent
+                                    update_banking_info.type = "dependent"
+                                    update_banking_info.employee = workforce_employee
+                                    update_banking_info.name_bn = dependent.name_bn
+                                    update_banking_info.name_en = dependent.name_en
+                                    update_banking_info.application = application_instance
+                                    update_banking_info.account_holder_name = dependent.bank_account_holder_name
+                                    update_banking_info.account_no = dependent.bank_account_no
+                                    update_banking_info.routing_number = dependent.routing_number
+                                    update_banking_info.branch = dependent.bank
+                                    update_banking_info.date_of_birth = dependent.account_holder_dob
+                                    update_banking_info.status = "active"
+                                    update_banking_info.amount = "1" if banking_info.amount == "0" or banking_info.amount == None else "0"
+                                    update_banking_info.relation_with_dependent = dependent.account_holder_relation_with_dependent
+                                    update_banking_info.nid = dependent.account_holder_nid
+                                    update_banking_info.account_holder_type = holder_type
+                                    update_banking_info.parent_dependent = dependent.parent_dependent if dependent.parent_dependent else None
+                                    update_banking_info.save(username=self.user.username)
+                                    bank_info_id = update_banking_info.id
+                                else:
+                                    banking_info = WorkforceEmployeeBankingInfo(
+                                        dependant=dependent,
+                                        type="dependent",
+                                        employee=workforce_employee,
+                                        name_bn=dependent.name_bn,
+                                        name_en=dependent.name_en,
+                                        application=application_instance,
+                                        account_holder_name=dependent.bank_account_holder_name,
+                                        account_no=dependent.bank_account_no,
+                                        routing_number=dependent.routing_number,
+                                        branch=dependent.bank,
+                                        nid=dependent.nid if dependent.nid else dependent.account_holder_nid,
+                                        date_of_birth=dependent.account_holder_dob,
+                                        status="active",
+                                        relation_with_dependent=dependent.account_holder_relation_with_dependent,
+                                        account_holder_type=holder_type,
+                                        parent_dependent=dependent.parent_dependent if dependent.parent_dependent else None
+                                    )
+                                    banking_info.save(username=self.user.username)
+                                    bank_info_id = banking_info.id
+
+                                dependent.save(username=self.user.username)
+                                attachments = bank_data.get("attachments", [])
+                                if attachments and attachments != "[{}]":
+                                    for attr in attachments:
+                                        files = attr.get("files", [])
+                                        document_type = attr.get("documentType", "")
+                                        file_data = [
+                                            {
+                                                "file_url": info.get("url"),
+                                                "file_path": info.get("path"),
+                                                "document_type": document_type
+                                            }
+                                            for info in files
+                                        ]
+                                        for item in file_data:
+                                            document = WorkforceDocument.objects.filter(
+                                                path=item.get("file_path"),
+                                                url=item.get("file_url")
+                                            ).filter(
+                                                Q(workforce_application_id=application_id) | Q(workforce_application_id__isnull=True)
+                                            ).first()
+                                            if not document:
+                                                continue
                                             document.workforce_employee_banking_info_id = bank_info_id
                                             document.workforce_application_id = application_id
                                             document.save(username=self.user.username)
-                                        except Exception as e:
-                                            continue
-
-                        except Exception as e:
-                            continue
-                    else:
-                        bank_id_decoded = extract_uuid(bank_data.get("branch", {}).get("id"))
-                        bank = Bank.objects.get(id=bank_id_decoded)
-                        employee = WorkforceEmployee.objects.get(id=application_instance.workforce_employee.id)
-                        entry = WorkforceEmployeeBankingInfo(
-                            name_bn=employee.first_name_bn,
-                            name_en=employee.first_name_en,
-                            account_holder_name=bank_data.get("accountHolderName"),
-                            employee=employee,
-                            application=application_instance,
-                            branch=bank,
-                            type="applicant",
-                            amount="0",
-                            account_no=bank_data.get("accountNumber"),
-                            routing_number= bank_data.get("routingNumber", None),
-                            nid=employee.nid,
-                            date_of_birth=employee.birth_date,
-                            status="active"
-                        )
-                        entry.save(username=self.user.username)
-                        bank_info_id= entry.id
-                        attachments = bank_data.get("attachments", [])
-                        if attachments and attachments != "[{}]":
-                            for attr in attachments:
-                                files = attr.get("files", [])
-                                document_type = attr.get("documentType", "")  # Extract from parent object
-                                file_data = [
-                                    {
-                                        "file_url": info.get("url"),
-                                        "file_path": info.get("path"),
-                                        "document_type": document_type
-                                    }
-                                    for info in files
-                                ]
-                                for item in file_data:
-                                    try:
-                                        document = WorkforceDocument.objects.filter(path=item.get("file_path"),url=item.get("file_url")).first()
-                                    except WorkforceDocument.DoesNotExist:
-                                        continue
-                                    try:
-                                        document.workforce_employee_banking_info_id = bank_info_id
-                                        document.workforce_application_id = application_id
-                                        document.save(username=self.user.username)
-                                    except Exception as e:
-                                        continue
+                            else:
+                                bank_id_decoded = extract_uuid(bank_data.get("branch", {}).get("id"))
+                                bank = Bank.objects.get(id=bank_id_decoded)
+                                employee = WorkforceEmployee.objects.get(id=application_instance.workforce_employee.id)
+                                entry = WorkforceEmployeeBankingInfo(
+                                    name_bn=employee.first_name_bn,
+                                    name_en=employee.first_name_en,
+                                    account_holder_name=bank_data.get("accountHolderName"),
+                                    employee=employee,
+                                    application=application_instance,
+                                    branch=bank,
+                                    type="applicant",
+                                    amount="0",
+                                    account_no=bank_data.get("accountNumber"),
+                                    routing_number=bank_data.get("routingNumber", None),
+                                    nid=employee.nid,
+                                    date_of_birth=employee.birth_date,
+                                    status="active"
+                                )
+                                entry.save(username=self.user.username)
+                                bank_info_id = entry.id
+                                attachments = bank_data.get("attachments", [])
+                                if attachments and attachments != "[{}]":
+                                    for attr in attachments:
+                                        files = attr.get("files", [])
+                                        document_type = attr.get("documentType", "")
+                                        file_data = [
+                                            {
+                                                "file_url": info.get("url"),
+                                                "file_path": info.get("path"),
+                                                "document_type": document_type
+                                            }
+                                            for info in files
+                                        ]
+                                        for item in file_data:
+                                            document = WorkforceDocument.objects.filter(
+                                                path=item.get("file_path"),
+                                                url=item.get("file_url")
+                                            ).filter(
+                                                Q(workforce_application_id=application_id) | Q(workforce_application_id__isnull=True)
+                                            ).first()
+                                            if not document:
+                                                continue
+                                            document.workforce_employee_banking_info_id = bank_info_id
+                                            document.workforce_application_id = application_id
+                                            document.save(username=self.user.username)
+                    except Exception as e:
+                        logger.warning(f"Failed to process bank entry for application {application_id}: {e}")
+                        continue
 
         #clean up document table where dependent and bank id is null
         try:
