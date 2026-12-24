@@ -168,12 +168,13 @@ def start():
 
     if _started:
         return
-    scheduler.add_job(
-        my_test_job,
-        trigger=IntervalTrigger(hours=10),
-        id="test_print_job",
-        replace_existing=True,
-    )
+    #schedular turned off because handled in workforce_eis_payment_disbursement_stage def create_payment_stage()
+    # scheduler.add_job(
+    #     my_test_job,
+    #     trigger=IntervalTrigger(hours=10),
+    #     id="test_print_job",
+    #     replace_existing=True,
+    # )
     # NEW: Run once every 24 hours to check who has reached the 9-month threshold
     scheduler.add_job(
         send_nine_month_biometric_verification_link,

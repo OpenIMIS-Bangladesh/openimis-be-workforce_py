@@ -27,6 +27,8 @@ from .services.workforce_committee_user_services import WorkforceCommitteeUserSe
 from django.db.models.expressions import RawSQL
 import json
 from django.db.models import Max
+from django.db.models import OuterRef, Subquery, CharField, Value
+from django.db.models.functions import Cast, Concat
 
 
 class Query(graphene.ObjectType):
@@ -1761,6 +1763,28 @@ class Query(graphene.ObjectType):
 
 
             qs = qs.order_by("serial_number", "beneficiary_id")
+            last_payment_subquery = WorkforceEisPaymentDisbursementStage.objects.filter(
+                beneficiary_id=OuterRef("beneficiary_id"),
+                is_deleted=False
+            ).order_by(
+                "-year", "-month_index"
+            )
+
+            qs = qs.annotate(
+                last_payment_year=Subquery(
+                    last_payment_subquery.values("year")[:1]
+                ),
+                last_payment_month_index=Subquery(
+                    last_payment_subquery.values("month_index")[:1]
+                )
+            ).annotate(
+                last_payment_month=Concat(
+                    Cast("last_payment_year", output_field=CharField()),
+                    Value("-"),
+                    Cast("last_payment_month_index", output_field=CharField()),
+                    output_field=CharField()
+                )
+            )
 
             if not any([
                 workforce_application_id,

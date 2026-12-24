@@ -1540,6 +1540,10 @@ class WorkforceEisPaymentProcess(HistoryModel):
     noa_blocked= models.BooleanField(default=False, null=True)
     serial_number= models.IntegerField(default=0, blank=True, null=True)
     increment_or_decrement_processed= models.BooleanField(default=False)
+    temp_decrement_amount= models.DecimalField(max_digits=25, decimal_places=5, null=True, blank=True)
+    temp_decrement_date= models.DateField(null=True, blank=True)
+    temp_decrement_month_needed= models.DecimalField(max_digits=6, decimal_places=3, null=True, blank=True)
+    temp_decrement_month_handled= models.DecimalField(max_digits=6, decimal_places=3, null=True, blank=True)
 
     class Meta:
         managed = True
@@ -1625,6 +1629,7 @@ class WorkforceEisPaymentDisbursementStage(HistoryModel):
     user_confirmed= models.BooleanField(default=False)
     serial_number= models.IntegerField(default=0, blank=True, null=True)
     installment_number= models.IntegerField(blank=True, null=True)
+    temp_decrement_month_handled = models.DecimalField(max_digits=6, decimal_places=3, null=True, blank=True)
 
     class Meta:
         managed = True
