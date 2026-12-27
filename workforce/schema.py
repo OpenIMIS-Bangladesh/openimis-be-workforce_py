@@ -129,7 +129,8 @@ class Query(graphene.ObjectType):
         date_created_to= graphene.String(),
         all_association_id_in= graphene.List(graphene.String),
         eis_application_summary_id= graphene.String(),
-        status_in_summary = graphene.String()
+        status_in_summary = graphene.String(),
+        status_not_in=graphene.List(graphene.String)
     )
 
     workforce_document_types = OrderedDjangoFilterConnectionField(
@@ -678,6 +679,7 @@ class Query(graphene.ObjectType):
             self,
             info,
             status_in=None,
+            status_not_in=None,
             association_type_in=None,
             application_type_in=None,
             submitted_by_in=None,
@@ -698,6 +700,8 @@ class Query(graphene.ObjectType):
 
         if status_in:
             query = query.filter(status__in=status_in)
+        if status_not_in:
+            query = query.exclude(status__in=status_not_in)
         if association_type_in:
             query = query.filter(association_type__in=association_type_in)
         if application_type_in:
