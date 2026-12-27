@@ -109,6 +109,7 @@ class WorkforceEisPaymentDisbursementStageServices(BaseService):
         year = int(year)
         month = int(month)
         installment_count= None
+        deduction_months= None
 
         for eis_process_id in eis_process_ids:
             process_id= extract_uuid(eis_process_id)
@@ -225,13 +226,14 @@ class WorkforceEisPaymentDisbursementStageServices(BaseService):
                 )
 
 
-                #Cancel out incremented amount from total amount for non-incremented months
                 if workforce_eis_payment_process.increment_date is not None:
                     increment_target_date = workforce_eis_payment_process.increment_date
                     increment_year_month= int(f"{increment_target_date.year}{increment_target_date.month:02d}")
                     target_year_month= int(f"{target_date.year}{target_date.month:02d}")
-                    if increment_year_month <= target_year_month:
-                        inc_rd = relativedelta(increment_target_date, calculation_start_date)
+                    calculation_start_date_year_month= int(f"{pay_from_date.year}{pay_from_date.month:02d}")
+                    if increment_year_month <= target_year_month and increment_year_month >= calculation_start_date_year_month:
+                        #Cancel out incremented amount from total amount for non-incremented months
+                        inc_rd = relativedelta(increment_target_date, pay_from_date)
                         before_increment_months = inc_rd.years * 12 + inc_rd.months
                         inc_fraction = inc_rd.days / monthrange(increment_target_date.year, increment_target_date.month)[1]
                         before_increment_months_gone = before_increment_months + inc_fraction
@@ -241,14 +243,28 @@ class WorkforceEisPaymentDisbursementStageServices(BaseService):
                         ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                         paid_amount -= deducted_amount
 
+                        #add incremented amount to total amount for incremented months
+                        #commented out because you do not need to add... the salary is already incremented
+                        # inc_rd = relativedelta(target_date, increment_target_date)
+                        # after_increment_months = inc_rd.years * 12 + inc_rd.months
+                        # inc_fraction = inc_rd.days / \
+                        #                monthrange(increment_target_date.year, increment_target_date.month)[1]
+                        # after_increment_months_gone = after_increment_months + inc_fraction
+                        # added_amount = (
+                        #         safe_decimal(str(after_increment_months_gone)) *
+                        #         safe_decimal(workforce_eis_payment_process.increment_amount)
+                        # ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                        # paid_amount += added_amount
 
-                #add decremented amount to total amount for non-decremental months
+
                 if workforce_eis_payment_process.decrement_date is not None:
                     decrement_target_date = workforce_eis_payment_process.decrement_date
                     decrement_year_month= int(f"{decrement_target_date.year}{decrement_target_date.month:02d}")
                     target_year_month= int(f"{target_date.year}{target_date.month:02d}")
-                    if decrement_year_month <= target_year_month:
-                        dec_rd = relativedelta(decrement_target_date, calculation_start_date)
+                    calculation_start_date_year_month = int(f"{pay_from_date.year}{pay_from_date.month:02d}")
+                    if decrement_year_month <= target_year_month and increment_year_month >= calculation_start_date_year_month:
+                        #add decremented amount to total amount for non-decremental months
+                        dec_rd = relativedelta(decrement_target_date, pay_from_date)
                         before_decrement_months = dec_rd.years * 12 + dec_rd.months
                         dec_fraction = dec_rd.days / monthrange(decrement_target_date.year, decrement_target_date.month)[1]
                         before_decrement_months_gone = before_decrement_months + dec_fraction
@@ -258,6 +274,61 @@ class WorkforceEisPaymentDisbursementStageServices(BaseService):
                         ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                         paid_amount += added_amount
 
+                #only run this block if temporary decrement because of other beneficiary closing falls in to the selected payment period
+                if workforce_eis_payment_process.decrement_end_date is not None:
+                    decrement_end_date = workforce_eis_payment_process.decrement_end_date
+                    event_date = workforce_eis_payment_process.temp_decrement_date
+                    #the main logic of temporary decrement calculation.
+                    if (event_date <= target_date and safe_decimal(workforce_eis_payment_process.temp_decrement_month_handled)< safe_decimal(workforce_eis_payment_process.temp_decrement_month_needed)):
+                        dec_rd = relativedelta(target_date, pay_from_date)
+
+                        decrement_months = Decimal(dec_rd.years * 12 + dec_rd.months)
+
+                        dec_fraction = (
+                                Decimal(dec_rd.days)
+                                / Decimal(monthrange(target_date.year, target_date.month)[1])
+                        )
+
+                        months_gone = decrement_months + dec_fraction
+
+                        handled_months = safe_decimal(
+                            workforce_eis_payment_process.temp_decrement_month_handled
+                        )
+
+                        needed_months = safe_decimal(
+                            workforce_eis_payment_process.temp_decrement_month_needed
+                        )
+
+                        remaining_months = needed_months - handled_months
+
+                        if months_gone > remaining_months:
+                            months_gone = remaining_months
+
+                        total_handled_month = handled_months + months_gone
+
+                        workforce_eis_payment_process.temp_decrement_month_handled = (safe_decimal(total_handled_month)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+
+                        workforce_eis_payment_process.save(username=user.username)
+
+                        deduction_amount = (
+                                months_gone *
+                                safe_decimal(workforce_eis_payment_process.temp_decrement_amount)
+                        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+                        paid_amount -= deduction_amount
+                        deduction_months = (safe_decimal(months_gone)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+
+
+                        #deduct decremented amount from total amount for decremental months
+                        # dec_rd = relativedelta(decrement_target_date, calculation_start_date)
+                        # after_decrement_months = dec_rd.years * 12 + dec_rd.months
+                        # dec_fraction = dec_rd.days / monthrange(decrement_target_date.year, decrement_target_date.month)[1]
+                        # after_decrement_months_gone = after_decrement_months + dec_fraction
+                        # deducted_amount = (
+                        #         safe_decimal(str(after_decrement_months_gone)) *
+                        #         safe_decimal(workforce_eis_payment_process.decrement_amount)
+                        # ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                        # paid_amount -= deducted_amount
 
 
             new_stage= WorkforceEisPaymentDisbursementStage(
@@ -291,57 +362,19 @@ class WorkforceEisPaymentDisbursementStageServices(BaseService):
                 pay_from_date= pay_from_date,
                 pay_to_date= pay_to_date,
                 serial_number = workforce_eis_payment_process.serial_number,
-                installment_number= installment_count or None
+                installment_number= installment_count or None,
+                temp_decrement_month_handled= deduction_months
             )
+
             try:
                 new_stage.save(username=user.username)
                 if workforce_eis_payment_process.beneficiary_status=="hold":
                     try:
-                        workforce_eis_payment_process.status= "inactive"
+                        workforce_eis_payment_process.status= "active"
+                        workforce_eis_payment_process.beneficiary_status= "eligible"
                         workforce_eis_payment_process.save(username=user.username)
                     except Exception as e:
                         continue
-                    new_main_row= WorkforceEisPaymentProcess(
-                        workforce_application=workforce_eis_payment_process.workforce_application,
-                        workforce_application_summary=workforce_eis_payment_process.workforce_application_summary,
-                        workforce_employee_dependent=workforce_eis_payment_process.workforce_employee_dependent,
-                        bank=workforce_eis_payment_process.bank,
-                        bank_account_no=workforce_eis_payment_process.bank_account_no,
-                        routing_number=workforce_eis_payment_process.routing_number,
-                        bank_account_holder_name=workforce_eis_payment_process.bank_account_holder_name,
-                        eis_payment_type=workforce_eis_payment_process.eis_payment_type,
-                        payment_type_remarks=workforce_eis_payment_process.payment_type_remarks,
-                        eis_calculated_amount=workforce_eis_payment_process.eis_calculated_amount,
-                        eis_approved_amount=workforce_eis_payment_process.eis_approved_amount,
-                        eis_initial_replacement_rate=workforce_eis_payment_process.eis_initial_replacement_rate,
-                        eis_initial_monthly_amount=workforce_eis_payment_process.eis_initial_monthly_amount,
-                        eis_monthly_amount=workforce_eis_payment_process.eis_monthly_amount,
-                        increment_amount=workforce_eis_payment_process.increment_amount,
-                        increment_date=workforce_eis_payment_process.increment_date,
-                        decrement_amount=workforce_eis_payment_process.decrement_amount,
-                        decrement_date=workforce_eis_payment_process.decrement_date,
-                        month_index=workforce_eis_payment_process.month_index,
-                        year=workforce_eis_payment_process.year,
-                        processing_date=workforce_eis_payment_process.processing_date,
-                        is_disbursed=workforce_eis_payment_process.is_disbursed,
-                        approved=workforce_eis_payment_process.approved,
-                        beneficiary_id=workforce_eis_payment_process.beneficiary_id,
-                        beneficiary_status="eligible",
-                        status="active",
-                        reason=workforce_eis_payment_process.reason,
-                        remarks=None,
-                        remarriage_or_death_date=None,
-                        last_live_check_date=None,
-                        live_check_remarks=None,
-                        payable_amount=workforce_eis_payment_process.payable_amount,
-                        phone_number=workforce_eis_payment_process.phone_number,
-                        serial_number=workforce_eis_payment_process.serial_number
-                    )
-
-                    try:
-                        new_main_row.save(username=user.username)
-                    except Exception as e:
-                        return e
             except Exception as e:
                 continue
         return "success"
@@ -353,9 +386,15 @@ class WorkforceEisPaymentDisbursementStageServices(BaseService):
         for eis_stage_id in eis_stage_ids:
             stage_id= extract_uuid(eis_stage_id)
             workforce_eis_payment_stage= WorkforceEisPaymentDisbursementStage.objects.get(id=stage_id)
+            workforce_eis_payment_process= WorkforceEisPaymentProcess.objects.filter(beneficiary_id= workforce_eis_payment_stage.beneficiary_id, status="active", is_deleted=False).first()
 
             try:
                 workforce_eis_payment_stage.delete(username= user.username)
+                if safe_decimal(workforce_eis_payment_stage.temp_decrement_month_handled) > 0:
+                    workforce_eis_payment_process.temp_decrement_month_handled = (
+                            safe_decimal(workforce_eis_payment_process.temp_decrement_month_handled) - safe_decimal(workforce_eis_payment_stage.temp_decrement_month_handled)
+                    ).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+                    workforce_eis_payment_process.save(username=user.username)
             except Exception as e:
                 continue
         return "success"

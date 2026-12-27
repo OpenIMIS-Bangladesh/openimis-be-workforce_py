@@ -1170,6 +1170,7 @@ class WorkforceInteractiveUserGQLType(graphene.ObjectType):
 
 class WorkforceEisPaymentProcessGQLType(DjangoObjectType):
     workforce_employee_dependent = graphene.List(WorkforceEmployeeDependentGQLType)
+    last_payment_month = graphene.String()
 
     class Meta:
         model = WorkforceEisPaymentProcess
@@ -1190,7 +1191,7 @@ class WorkforceEisPaymentProcessGQLType(DjangoObjectType):
             "is_disbursed": ["exact"],
             "approved": ["exact"],
             "noa_confirmed": ["exact"],
-            "noa_sms_sent": ["exact"],
+            "noa_sms_sent": ["exact"]
         }
 
     def resolve_workforce_employee_dependent(self, info):

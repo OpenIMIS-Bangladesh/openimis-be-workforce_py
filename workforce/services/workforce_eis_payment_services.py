@@ -16,12 +16,14 @@ from datetime import date, datetime
 from dateutil.relativedelta import relativedelta
 from math import floor
 from workforce.services.helper_service import generate_beneficiary_id
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, ROUND_CEILING
 from dateutil.relativedelta import relativedelta
 from django.db import transaction
 from datetime import date, datetime
 from dateutil.relativedelta import relativedelta
 from dateutil import parser
+from calendar import monthrange
+import copy
 
 logger = logging.getLogger(__name__)
 
@@ -241,317 +243,442 @@ class WorkforceEisPaymentServices(BaseService):
 
     @transaction.atomic
     def update_beneficiary(self, user, data):
-        print(data)
-        overpayment_of_this_beneficiary=0
+
         MIN_ALLOWED_AMOUNT = Decimal("0.00")
+        ZERO = Decimal("0.00")
+        RECOVERY_PRECISION = Decimal("0.001")
 
-        # 1. Fetch Main Beneficiary
-        main_beneficiary = WorkforceEisPaymentProcess.objects.filter(
-            beneficiary_id=data.get("beneficiary_id"),
-            status="active"
-        ).first()
-
-        if not main_beneficiary:
-            return "Active beneficiary not found"
-
-        # 2. Dates
-        event_date = parse_frontend_date(data.get("remarriage_or_death_date")) or date.today()
         today = date.today()
 
-        increment_date = parse_frontend_date(data.get("increment_date"))
-        decrement_date = parse_frontend_date(data.get("decrement_date"))
-
-        # Effective date is either increment_date or decrement_date
-        effective_date = increment_date or decrement_date
-
-        if effective_date:
-            # 1. Fetch last payment stage (same as in update_payment_by_association)
-            last_payment = WorkforceEisPaymentDisbursementStage.objects.filter(
-                beneficiary_id=main_beneficiary.beneficiary_id,
-                is_deleted=False
-            ).order_by("-year", "-month_index").first()
-
-            if last_payment:
-                # Normalize both dates to day 1 to ensure an exact whole-month difference
-                last_payment_date = date(last_payment.year, last_payment.month_index, 1)
-                effective_start = date(effective_date.year, effective_date.month, 1)
-
-                diff = relativedelta(last_payment_date, effective_start)
-                months_diff = abs(diff.years * 12 + diff.months)
-                months_elapsed = months_diff if months_diff > 0 else 1
-            else:
-                # Fallback if no disbursement records exist yet
-                months_elapsed = 1
-
-            reference_date = effective_date
-        else:
-            # 2. Previous functionality: diff from event_date to today
-            diff = relativedelta(today, event_date)
-            months_elapsed = diff.years * 12 + diff.months
-            months_elapsed = months_elapsed if months_elapsed > 0 else 1
-            reference_date = today
-
-        # Defensive guard to ensure reference_date is always a valid date
-        if not isinstance(reference_date, date):
-            reference_date = today
-
-        # 3. Parse other beneficiaries
         try:
-            other_beneficiaries_input = json.loads(data.get("other_beneficiary_data") or "{}")
-        except (json.JSONDecodeError, TypeError):
-            return "Invalid other_beneficiary_data JSON"
+            with transaction.atomic():
 
-        # 4. Calculate total overpayment
-        actual_monthly_total = safe_decimal(main_beneficiary.payable_amount)
-        target_monthly_total = Decimal("0.00")
-        other_beneficiary_records = []
+                # --------------------------------------------------
+                # 1. Fetch and lock main beneficiary
+                # --------------------------------------------------
 
-        for b_id, details in other_beneficiaries_input.items():
-            other_obj = WorkforceEisPaymentProcess.objects.filter(
-                beneficiary_id=b_id,
-                status="active"
-            ).first()
-
-            if not other_obj:
-                continue
-
-            increment = safe_decimal(details.get("incrementAmount"))
-            normal_decrement = safe_decimal(details.get("decrementAmount"))
-            actual_monthly_total += safe_decimal(other_obj.payable_amount)
-            target_monthly_total += safe_decimal(other_obj.payable_amount) + increment
-
-            other_beneficiary_records.append({
-                "obj": other_obj,
-                "increment": increment,
-                "normal_decrement": normal_decrement,
-            })
-
-        total_overpayment = (actual_monthly_total - target_monthly_total) * Decimal(months_elapsed)
-        total_overpayment = max(total_overpayment, Decimal("0.00"))
-        # If remarried or died, calculate disbursements made after event_date
-
-        if data.get("beneficiary_status") == "closed" and event_date:
-            disbursed_after_event = WorkforceEisPaymentDisbursementStage.objects.filter(
-                beneficiary_id=main_beneficiary.beneficiary_id,
-                is_deleted=False,
-                is_disbursed=True
-            ).filter(
-                Q(pay_from_date__gt=event_date) |
-                Q(year__gt=event_date.year) |
-                Q(year=event_date.year, month_index__gt=event_date.month)
-            ).aggregate(total=Sum("paid_amount"))["total"]
-
-            overpayment_of_this_beneficiary = safe_decimal(disbursed_after_event)
-            total_overpayment += overpayment_of_this_beneficiary
-
-        # 5. Close main beneficiary (do NOT zero amounts)
-        main_beneficiary.status = "inactive"
-        main_beneficiary.save(username=user.username)
-
-        main_increment = safe_decimal(data["increment_amount"]) if "increment_amount" in data else 0
-        main_decrement = safe_decimal(data["decrement_amount"]) if "decrement_amount" in data else 0
-        total_arrier = main_increment * Decimal(months_elapsed) if main_increment>0 else main_decrement * Decimal(months_elapsed) * -1
-
-        # if total_overpayment!=0:
-
-        new_main_row = WorkforceEisPaymentProcess(
-            workforce_application=main_beneficiary.workforce_application,
-            workforce_application_summary=main_beneficiary.workforce_application_summary,
-            workforce_employee_dependent=main_beneficiary.workforce_employee_dependent,
-            bank=main_beneficiary.bank,
-            bank_account_no=main_beneficiary.bank_account_no,
-            routing_number=main_beneficiary.routing_number,
-            bank_account_holder_name=main_beneficiary.bank_account_holder_name,
-            eis_payment_type=main_beneficiary.eis_payment_type,
-            payment_type_remarks=main_beneficiary.payment_type_remarks,
-            eis_calculated_amount=main_beneficiary.eis_calculated_amount,
-            eis_approved_amount=main_beneficiary.eis_approved_amount,
-            eis_initial_replacement_rate=main_beneficiary.eis_initial_replacement_rate,
-            eis_initial_monthly_amount=main_beneficiary.eis_initial_monthly_amount,
-            eis_monthly_amount=main_beneficiary.eis_monthly_amount,
-            increment_amount=round_three(main_increment) if "increment_amount" in data else None,
-            increment_date=today,
-            decrement_amount=round_three(main_decrement) if "decrement_amount" in data else None,
-            decrement_date=today,
-            month_index=main_beneficiary.month_index,
-            year=main_beneficiary.year,
-            processing_date=today,
-            is_disbursed=main_beneficiary.is_disbursed,
-            approved=main_beneficiary.approved,
-            beneficiary_id=main_beneficiary.beneficiary_id,
-            beneficiary_status=data.get(
-                "beneficiary_status") if "beneficiary_status" in data else main_beneficiary.beneficiary_status,
-            status="active",
-            reason=data.get("reason"),
-            remarks=data.get("remarks"),
-            remarriage_or_death_date=event_date,
-            last_live_check_date=parse_frontend_date(data.get("last_live_check_date")),
-            live_check_remarks=data.get("live_check_remarks"),
-            payable_amount=safe_decimal(main_beneficiary.payable_amount) + main_increment - main_decrement,
-            phone_number=main_beneficiary.phone_number or None,
-            serial_number=main_beneficiary.serial_number or None,
-            # Arrear & overpayment fields
-            arrear_amount = round_three(total_arrier),
-            arrear_payment_month = reference_date.month,
-            arrear_payment_year = reference_date.year,
-        )
-        new_main_row.save(username=user.username)
-
-        if overpayment_of_this_beneficiary == 0:
-            for item in other_beneficiary_records:
-                old_other = item["obj"]
-                increment = item["increment"]
-                old_other.status = "inactive"
-                try:
-                    old_other.save(username=user.username)
-                except Exception as e:
-                    continue
-
-                new_other_row = WorkforceEisPaymentProcess(
-                    workforce_application=old_other.workforce_application,
-                    workforce_application_summary=old_other.workforce_application_summary,
-                    workforce_employee_dependent=old_other.workforce_employee_dependent,
-                    bank=old_other.bank,
-                    bank_account_no=old_other.bank_account_no,
-                    routing_number=old_other.routing_number,
-                    bank_account_holder_name=old_other.bank_account_holder_name,
-                    eis_payment_type=old_other.eis_payment_type,
-                    payment_type_remarks=old_other.payment_type_remarks,
-                    eis_calculated_amount=old_other.eis_calculated_amount,
-                    eis_approved_amount=old_other.eis_approved_amount,
-                    eis_initial_replacement_rate=old_other.eis_initial_replacement_rate,
-                    # eis_initial_monthly_amount=(old_initial + increment) - recovery_amount,
-                    eis_initial_monthly_amount=old_other.eis_initial_monthly_amount,
-                    eis_monthly_amount=old_other.eis_monthly_amount,
-                    increment_amount=safe_decimal(increment),
-                    increment_date=event_date,
-                    decrement_amount=None,
-                    decrement_date=None,
-                    decrement_end_date=None,
-                    month_index=old_other.month_index,
-                    year=old_other.year,
-                    processing_date=today,
-                    is_disbursed=old_other.is_disbursed,
-                    approved=old_other.approved,
-                    beneficiary_id=old_other.beneficiary_id,
-                    beneficiary_status=old_other.beneficiary_status,
-                    status="active",
-                    reason=old_other.beneficiary_status,
-                    remarks=old_other.remarks,
-                    remarriage_or_death_date=old_other.remarriage_or_death_date if data.get(
-                        "beneficiary_status") == "closed" else None,
-                    last_live_check_date=old_other.last_live_check_date if data.get(
-                        "beneficiary_status") == "hold" else None,
-                    live_check_remarks=old_other.live_check_remarks if data.get(
-                        "beneficiary_status") == "hold" else None,
-                    payable_amount= round_three(old_other.payable_amount+ safe_decimal(increment)),
-                    phone_number=old_other.phone_number or None,
-                    serial_number=old_other.serial_number or None,
-                )
-                new_other_row.save(username=user.username)
-            return "Success"
-        else:
-            # 6. Determine decrement_end_date (month-based simulation)
-            remaining_overpayment = total_overpayment
-            current_month = today
-            months_needed = 0
-
-            while remaining_overpayment > 0:
-                monthly_capacity = Decimal("0.00")
-
-                for item in other_beneficiary_records:
-                    old_other = item["obj"]
-                    increment = item["increment"]
-                    normal_decrement = item["normal_decrement"]
-
-                    max_monthly = safe_decimal(old_other.payable_amount) + increment
-                    capacity = max_monthly - MIN_ALLOWED_AMOUNT
-
-                    if capacity > 0:
-                        monthly_capacity += capacity
-
-                if monthly_capacity <= 0:
-                    break  # no more recovery possible
-
-                remaining_overpayment -= monthly_capacity
-                months_needed += 1
-
-            decrement_end_date = today + relativedelta(months=months_needed)
-
-            # 7. Apply aggressive recovery (single new row per beneficiary)
-            remaining_overpayment = total_overpayment
-
-            for item in other_beneficiary_records:
-                if remaining_overpayment<=0:
-                    break
-                old_other = item["obj"]
-                increment = item["increment"]
-
-                old_monthly = safe_decimal(old_other.payable_amount)
-                old_initial = safe_decimal(old_other.eis_initial_monthly_amount)
-
-                max_monthly = old_monthly + increment
-                max_recoverable = max_monthly - MIN_ALLOWED_AMOUNT
-
-                if max_recoverable <= 0:
-                    continue
-
-                recovery_amount = min(max_recoverable, remaining_overpayment)
-
-                old_other.status = "inactive"
-                try:
-                    old_other.save(username=user.username)
-                except Exception as e:
-                    continue
-
-                new_other_row = WorkforceEisPaymentProcess(
-                    workforce_application=old_other.workforce_application,
-                    workforce_application_summary=old_other.workforce_application_summary,
-                    workforce_employee_dependent=old_other.workforce_employee_dependent,
-                    bank=old_other.bank,
-                    bank_account_no=old_other.bank_account_no,
-                    routing_number=old_other.routing_number,
-                    bank_account_holder_name=old_other.bank_account_holder_name,
-                    eis_payment_type=old_other.eis_payment_type,
-                    payment_type_remarks=old_other.payment_type_remarks,
-                    eis_calculated_amount=old_other.eis_calculated_amount,
-                    eis_approved_amount=old_other.eis_approved_amount,
-                    eis_initial_replacement_rate=old_other.eis_initial_replacement_rate,
-                    # eis_initial_monthly_amount=(old_initial + increment) - recovery_amount,
-                    eis_initial_monthly_amount=old_other.eis_initial_monthly_amount,
-                    eis_monthly_amount=old_other.eis_monthly_amount,
-                    increment_amount=increment,
-                    increment_date=event_date,
-                    decrement_amount=recovery_amount if data.get("beneficiary_status") == "closed" else None,
-                    decrement_date=today if data.get("beneficiary_status") == "closed" else None,
-                    decrement_end_date=decrement_end_date if data.get("beneficiary_status") == "closed" else None,
-                    month_index=old_other.month_index,
-                    year=old_other.year,
-                    processing_date=today,
-                    is_disbursed=old_other.is_disbursed,
-                    approved=old_other.approved,
-                    beneficiary_id=old_other.beneficiary_id,
-                    beneficiary_status=old_other.beneficiary_status,
-                    status="active",
-                    reason=old_other.beneficiary_status,
-                    remarks=old_other.remarks,
-                    remarriage_or_death_date=old_other.remarriage_or_death_date if data.get(
-                        "beneficiary_status") == "closed" else None,
-                    last_live_check_date=old_other.last_live_check_date if data.get(
-                        "beneficiary_status") == "hold" else None,
-                    live_check_remarks=old_other.live_check_remarks if data.get("beneficiary_status") == "hold" else None,
-                    payable_amount=(max_monthly - recovery_amount) if data.get("beneficiary_status") == "closed" else (
-                        round_three(old_other.payable_amount + safe_decimal(increment) - safe_decimal(normal_decrement))),
-                    phone_number=old_other.phone_number or None,
-                    serial_number=old_other.serial_number or None,
+                main_beneficiary = (
+                    WorkforceEisPaymentProcess.objects
+                    .select_for_update()
+                    .filter(
+                        beneficiary_id=data.get("beneficiary_id"),
+                        status="active",
+                        is_deleted=False
+                    )
+                    .first()
                 )
 
-                new_other_row.save(username=user.username)
+                if not main_beneficiary:
+                    return "Active beneficiary not found"
 
-                remaining_overpayment -= recovery_amount
+                # --------------------------------------------------
+                # 2. Parse dates and amounts
+                # --------------------------------------------------
+
+                beneficiary_next_status = data.get("beneficiary_status")
+
+                event_date = parse_frontend_date(
+                    data.get("remarriage_or_death_date")
+                )
+
+                increment_date = parse_frontend_date(
+                    data.get("increment_date")
+                )
+
+                decrement_date = parse_frontend_date(
+                    data.get("decrement_date")
+                )
+
+                main_increment_amount = (
+                    safe_decimal(data.get("increment_amount", 0))
+                    if increment_date else ZERO
+                )
+
+                main_decrement_amount = (
+                    safe_decimal(data.get("decrement_amount", 0))
+                    if decrement_date else ZERO
+                )
+
+                # --------------------------------------------------
+                # 3. Helper to create a new beneficiary version
+                # --------------------------------------------------
+
+                def create_new_version(old_row, **updates):
+
+                    old_row.status = "inactive"
+                    old_row.save(username=user.username)
+
+                    new_row = copy.copy(old_row)
+                    new_row.pk = None
+                    new_row._state.adding = True
+
+                    new_row.processing_date = today
+                    new_row.status = "active"
+
+                    for field, value in updates.items():
+                        setattr(new_row, field, value)
+
+                    new_row.save(username=user.username)
+
+                    return new_row
+
+                # --------------------------------------------------
+                # 4. Handle CLOSED beneficiary
+                # --------------------------------------------------
+
+                if beneficiary_next_status == "closed":
+
+                    if not event_date:
+                        return "Remarriage or death date is required"
+
+                    # Fetch the last payment date
+                    main_beneficiary_last_payment = (
+                        WorkforceEisPaymentDisbursementStage.objects
+                        .filter(
+                            beneficiary_id=main_beneficiary.beneficiary_id,
+                            is_deleted=False
+                        )
+                        .order_by("-year", "-month_index")
+                        .first()
+                    )
+
+                    # Payments after the event month
+                    payments_after_event = (
+                        WorkforceEisPaymentDisbursementStage.objects
+                        .filter(
+                            (
+                                    Q(year__gt=event_date.year) |
+                                    Q(
+                                        year=event_date.year,
+                                        month_index__gt=event_date.month
+                                    )
+                            ),
+                            workforce_application_id=(
+                                main_beneficiary.workforce_application_id
+                            ),
+                            is_deleted=False
+                        )
+                    )
+
+                    total_paid_amount = sum(
+                        (
+                            safe_decimal(payment.paid_amount)
+                            for payment in payments_after_event
+                        ),
+                        ZERO
+                    )
+
+                    # --------------------------------------------------
+                    # 5. Parse other beneficiary information
+                    # --------------------------------------------------
+
+                    try:
+                        other_beneficiaries = json.loads(
+                            data.get("other_beneficiary_data") or "{}"
+                        )
+
+                        if not isinstance(other_beneficiaries, dict):
+                            return "Invalid other_beneficiary_data format"
+
+                    except (json.JSONDecodeError, TypeError):
+                        return "Invalid other_beneficiary_data JSON"
+
+                    total_should_have_been_paid_amount = ZERO
+                    other_beneficiary_rows = {}
+
+                    for bid, details in other_beneficiaries.items():
+
+                        if not isinstance(details, dict):
+                            raise ValueError(
+                                f"Invalid details for beneficiary {bid}"
+                            )
+
+                        increment = safe_decimal(
+                            details.get("incrementAmount", 0)
+                        )
+
+                        # Fetch and lock the active beneficiary
+                        old_other = (
+                            WorkforceEisPaymentProcess.objects
+                            .select_for_update()
+                            .filter(
+                                beneficiary_id=bid,
+                                status="active",
+                                is_deleted=False
+                            )
+                            .first()
+                        )
+
+                        if not old_other:
+                            raise ValueError(
+                                f"Active beneficiary not found: {bid}"
+                            )
+
+                        other_beneficiary_rows[bid] = {
+                            "row": old_other,
+                            "increment": increment
+                        }
+
+                        # Calculate what this beneficiary should have received
+                        beneficiary_payments_after_event = (
+                            WorkforceEisPaymentDisbursementStage.objects
+                            .filter(
+                                (
+                                        Q(year__gt=event_date.year) |
+                                        Q(
+                                            year=event_date.year,
+                                            month_index__gt=event_date.month
+                                        )
+                                ),
+                                beneficiary_id=bid,
+                                is_deleted=False
+                            )
+                        )
+
+                        for payment in beneficiary_payments_after_event:
+                            total_should_have_been_paid_amount += (
+                                    increment +
+                                    safe_decimal(payment.paid_amount)
+                            )
+
+                    # --------------------------------------------------
+                    # 6. Calculate total overpayment
+                    # --------------------------------------------------
+
+                    total_overpayment = (
+                            total_paid_amount -
+                            total_should_have_been_paid_amount
+                    )
+
+                    # --------------------------------------------------
+                    # 7. Calculate monthly recovery capacity
+                    # --------------------------------------------------
+
+                    decrement_end_date = None
+                    months_needed = 0
+
+                    if total_overpayment > ZERO:
+
+                        monthly_capacity = ZERO
+
+                        for item in other_beneficiary_rows.values():
+                            old_other = item["row"]
+                            increment = item["increment"]
+
+                            max_monthly = (
+                                    safe_decimal(old_other.payable_amount)
+                                    + increment
+                            )
+
+                            capacity = max(
+                                max_monthly - MIN_ALLOWED_AMOUNT,
+                                ZERO
+                            )
+
+                            monthly_capacity += capacity
+
+                        # If there is no positive monthly capacity,
+                        # extending the recovery period cannot help.
+                        if monthly_capacity <= ZERO:
+                            raise ValueError(
+                                "No monthly recovery capacity available "
+                                "for the other beneficiaries."
+                            )
+
+                        # Calculate how many months are required.
+                        # This automatically extends the recovery period
+                        # when the overpayment cannot be recovered in
+                        # the initially available month.
+                        months_needed = int(
+                            (
+                                    total_overpayment / monthly_capacity
+                            ).to_integral_value(rounding=ROUND_CEILING)
+                        )
+
+                        # Determine the last payment date
+                        if main_beneficiary_last_payment:
+
+                            last_year = int(
+                                main_beneficiary_last_payment.year
+                            )
+
+                            last_month = int(
+                                main_beneficiary_last_payment.month_index
+                            )
+
+                            last_day = monthrange(
+                                last_year,
+                                last_month
+                            )[1]
+
+                            last_payment_date = date(
+                                last_year,
+                                last_month,
+                                last_day
+                            )
+
+                        else:
+                            last_payment_date = today
+
+                        # Extend the recovery end date according to
+                        # the number of months required.
+                        decrement_end_date = (
+                                last_payment_date +
+                                relativedelta(months=months_needed)
+                        )
+
+                        # --------------------------------------------------
+                        # 8. Calculate monthly recovery amount
+                        # --------------------------------------------------
+
+                        # Distribute the total overpayment across the
+                        # required recovery months.
+                        monthly_recovery_target = (
+                                total_overpayment / Decimal(months_needed)
+                        ).quantize(
+                            RECOVERY_PRECISION,
+                            rounding=ROUND_CEILING
+                        )
+
+                        remaining_monthly_recovery = monthly_recovery_target
+
+                        # --------------------------------------------------
+                        # 9. Apply monthly recovery to other beneficiaries
+                        # --------------------------------------------------
+
+                        for bid, item in other_beneficiary_rows.items():
+                            old_other = item["row"]
+                            increment = item["increment"]
+
+                            old_monthly = safe_decimal(
+                                old_other.payable_amount
+                            )
+
+                            max_monthly = old_monthly + increment
+
+                            # Maximum amount that can be deducted
+                            # from this beneficiary every month.
+                            max_recoverable = max(
+                                max_monthly - MIN_ALLOWED_AMOUNT,
+                                ZERO
+                            )
+
+                            # Allocate part of the monthly recovery
+                            # target to this beneficiary.
+                            monthly_deduction = min(
+                                max_recoverable,
+                                remaining_monthly_recovery
+                            )
+
+                            remaining_monthly_recovery -= monthly_deduction
+
+                            # Create a new version with the monthly
+                            # increment and recovery deduction.
+                            create_new_version(
+                                old_other,
+
+                                increment_amount=increment,
+                                increment_date=event_date,
+
+                                temp_decrement_amount=(
+                                    monthly_deduction
+                                    if monthly_deduction > ZERO
+                                    else None
+                                ),
+                                decrement_date=None,
+                                temp_decrement_date=event_date,
+                                decrement_end_date=decrement_end_date,
+                                temp_decrement_month_needed=Decimal(str(months_needed)).quantize(
+                                    Decimal("0.001"),
+                                    rounding=ROUND_HALF_UP
+                                ),
+                                temp_decrement_month_handled = Decimal("0.000"),
+                                payable_amount=(
+                                        max_monthly
+                                )
+                            )
+
+                        # This is a consistency check for the monthly
+                        # allocation, not a check against the total debt.
+                        if remaining_monthly_recovery > ZERO:
+                            raise ValueError(
+                                "Unable to allocate the monthly recovery "
+                                "amount among the other beneficiaries."
+                            )
+
+                    # --------------------------------------------------
+                    # 10. Close main beneficiary
+                    # --------------------------------------------------
+
+                    create_new_version(
+                        main_beneficiary,
+
+                        beneficiary_status="closed",
+                        reason=data.get("reason"),
+                        remarks=data.get("remarks"),
+
+                        remarriage_or_death_date=event_date,
+
+                        last_live_check_date=None,
+                        live_check_remarks=None
+                    )
+
+                # --------------------------------------------------
+                # 11. Handle HOLD beneficiary
+                # --------------------------------------------------
+
+                elif beneficiary_next_status == "hold":
+
+                    create_new_version(
+                        main_beneficiary,
+
+                        beneficiary_status="hold",
+                        reason=data.get("reason"),
+
+                        remarks=data.get("live_check_remarks"),
+                        last_live_check_date=parse_frontend_date(
+                            data.get("last_live_check_date")
+                        ),
+                        live_check_remarks=data.get("live_check_remarks")
+                    )
+
+                # --------------------------------------------------
+                # 12. Handle normal increment / decrement
+                # --------------------------------------------------
+
+                elif increment_date or decrement_date:
+
+                    new_payable_amount = (
+                            safe_decimal(main_beneficiary.payable_amount)
+                            + main_increment_amount
+                            - main_decrement_amount
+                    )
+
+                    create_new_version(
+                        main_beneficiary,
+
+                        increment_amount=(
+                            round_three(main_increment_amount)
+                            if increment_date else None
+                        ),
+                        increment_date=increment_date,
+
+                        decrement_amount=(
+                            round_three(main_decrement_amount)
+                            if decrement_date else None
+                        ),
+                        decrement_date=decrement_date,
+
+                        payable_amount=new_payable_amount
+                    )
+
+                else:
+                    return "No valid beneficiary update provided"
+
             return "Success"
-        # return "Success"
 
+        except ValueError as e:
+            return str(e)
     # def update_payment_by_association(self, user, data):
     #     try:
     #         association_id = extract_uuid(data["association_id"])
@@ -650,42 +777,15 @@ class WorkforceEisPaymentServices(BaseService):
 
         workforce_bank = Bank.objects.filter(id=data.get("bank_id")).first()
 
-        new_main_row = WorkforceEisPaymentProcess(
-            workforce_application=main_beneficiary.workforce_application,
-            workforce_application_summary=main_beneficiary.workforce_application_summary,
-            workforce_employee_dependent=main_beneficiary.workforce_employee_dependent,
-            bank=workforce_bank if workforce_bank else main_beneficiary.bank,
-            bank_account_no=data.get("bank_account_no"),
-            routing_number=data.get("routing_number"),
-            bank_account_holder_name=data.get("bank_account_holder_name"),
-            eis_payment_type=main_beneficiary.eis_payment_type,
-            payment_type_remarks=main_beneficiary.payment_type_remarks,
-            eis_calculated_amount=main_beneficiary.eis_calculated_amount,
-            eis_approved_amount=main_beneficiary.eis_approved_amount,
-            eis_initial_replacement_rate=main_beneficiary.eis_initial_replacement_rate,
-            eis_initial_monthly_amount=main_beneficiary.eis_initial_monthly_amount,
-            eis_monthly_amount=main_beneficiary.eis_monthly_amount,
-            increment_amount=main_beneficiary.increment_amount,
-            increment_date=main_beneficiary.increment_date,
-            decrement_amount=main_beneficiary.decrement_amount,
-            decrement_date=main_beneficiary.decrement_date,
-            month_index=main_beneficiary.month_index,
-            year=main_beneficiary.year,
-            processing_date=main_beneficiary.processing_date,
-            is_disbursed=main_beneficiary.is_disbursed,
-            approved=main_beneficiary.approved,
-            beneficiary_id=main_beneficiary.beneficiary_id,
-            beneficiary_status=main_beneficiary.beneficiary_status,
-            status="active",
-            reason=main_beneficiary.reason,
-            remarks=main_beneficiary.remarriage_or_death_date,
-            remarriage_or_death_date=main_beneficiary.remarriage_or_death_date,
-            last_live_check_date=main_beneficiary.last_live_check_date,
-            live_check_remarks=main_beneficiary.live_check_remarks,
-            payable_amount=main_beneficiary.payable_amount,
-            phone_number=data.get("phone_number"),
-            serial_number=main_beneficiary.serial_number
-        )
+        new_main_row= copy.copy(main_beneficiary)
+        new_main_row.pk = None
+        new_main_row._state.adding = True
+        new_main_row.bank = workforce_bank if workforce_bank else main_beneficiary.bank
+        new_main_row.bank_account_no = data.get("bank_account_no")
+        new_main_row.routing_number = data.get("routing_number")
+        new_main_row.bank_account_holder_name = data.get("bank_account_holder_name")
+        new_main_row.phone_number = data.get("phone_number")
+        new_main_row.status = "active"
 
         try:
             new_main_row.save(username=user.username)
