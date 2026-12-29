@@ -87,6 +87,7 @@ class Query(graphene.ObjectType):
     )
     workforce_temp_documents = OrderedDjangoFilterConnectionField(
         WorkforceTempDocumentGQLType,
+        workforce_application_id=graphene.String(),
         orderBy=graphene.List(of_type=graphene.String),
     )
     workforce_banks = OrderedDjangoFilterConnectionField(
@@ -633,9 +634,9 @@ class Query(graphene.ObjectType):
             query= query.filter(factory_id=workforce_factory_id)
         return gql_optimizer.query(query, info)
 
-    def resolve_workforce_temp_documents(self, info, **kwargs):
+    def resolve_workforce_temp_documents(self, info, workforce_application_id=None, **kwargs):
         service = WorkforceTempDocumentServices(info.context.user)
-        query = service.get(**kwargs)
+        query = service.get(workforce_application_id=workforce_application_id, **kwargs)
         return gql_optimizer.query(query, info)
 
     def resolve_workforce_banks(self, info, get_unique=None, **kwargs):

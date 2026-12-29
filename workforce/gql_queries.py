@@ -789,7 +789,6 @@ class WorkforceTempDocumentGQLType(DjangoObjectType):
         connection_class = ExtendedConnection
         filter_fields = {
             "id": ["exact"],
-            "workforce_application_id": ["exact"],
             "workforce_document_type_id": ["exact"],
             "form_step_no": ["exact"],
             "field_key": ["exact"],

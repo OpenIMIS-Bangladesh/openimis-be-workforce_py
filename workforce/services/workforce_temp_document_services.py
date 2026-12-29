@@ -44,7 +44,7 @@ class WorkforceTempDocumentServices:
         self.user = user
 
     def get(self, **kwargs):
-        return (
+        qs = (
             self.OBJECT_TYPE.objects.select_related(
                 "workforce_document_type",
                 "workforce_application",
@@ -52,6 +52,12 @@ class WorkforceTempDocumentServices:
             .all()
             .order_by("date_created")
         )
+        workforce_application_id = kwargs.get("workforce_application_id")
+        if workforce_application_id:
+            app_id = _safe_extract_uuid(workforce_application_id)
+            if app_id:
+                qs = qs.filter(workforce_application_id=app_id)
+        return qs
 
     def upsert(self, obj_data):
         obj_data = dict(obj_data)
