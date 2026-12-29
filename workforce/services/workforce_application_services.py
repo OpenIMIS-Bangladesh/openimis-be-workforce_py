@@ -21,6 +21,7 @@ from django.db import models, transaction
 from django.core.files.storage import default_storage
 
 from .workforce_employee_dependent_services import WorkforceEmployeeDependentServices
+from .workforce_temp_document_services import WorkforceTempDocumentServices
 
 logger = logging.getLogger(__name__)
 
@@ -916,3 +917,10 @@ class WorkforceApplicationServices(BaseService):
             application_id_for_movement = obj_data.get("id")
             application_instance = WorkforceApplication.objects.get(id=application_id_for_movement)
             cf_and_eis_application_movement_to_factory_admin(self, application_instance, application_id_for_movement)
+
+        # Clean up temporary draft documents once application is finally submitted
+        if application_status == 'new':
+            try:
+                WorkforceTempDocumentServices.clear_for_application(application_id)
+            except Exception as e:
+                logger.warning(f"Failed to clear temp documents for application {application_id}: {e}")

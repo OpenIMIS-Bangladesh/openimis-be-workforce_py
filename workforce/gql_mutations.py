@@ -30,6 +30,7 @@ from .services.workforce_employee_services import WorkforceEmployeeServices
 from .services.workforce_organization_employee_designation_services import \
     WorkforceOrganizationEmployeeDesignationServices
 from .services.workforce_document_services import WorkforceDocumentServices
+from .services.workforce_temp_document_services import WorkforceTempDocumentServices
 from .services.bank_services import BankServices
 from .services.workforce_employee_dependent_services import WorkforceEmployeeDependentServices
 from .services.workforce_employee_designation_services import WorkforceEmployeeDesignationServices
@@ -748,6 +749,64 @@ class UpdateWorkforceDocumentMutation(BaseHistoryModelCreateMutationMixin, BaseM
         )
 
         return result
+
+
+class UpsertWorkforceTempDocumentMutation(BaseMutation):
+    _mutation_module = mutation_module
+    _mutation_class = "UpsertWorkforceTempDocumentMutation"
+
+    class Input(WorkforceTempDocumentInputType):
+        pass
+
+    @classmethod
+    def _validate_mutation(cls, user, **data):
+        if isinstance(user, AnonymousUser) or not user.id:
+            raise PermissionDenied(_("mutation.authentication_required"))
+
+    @classmethod
+    def _mutate(cls, user, **data):
+        failure_message = "workforce.mutation.failed_to_upsert_workforce_temp_document"
+        try:
+            processed_data = {
+                k: v for k, v in data.items()
+                if k not in ["client_mutation_id", "client_mutation_label"]
+            }
+            service_instance = WorkforceTempDocumentServices(user)
+            return service_instance.upsert(processed_data)
+        except Exception as exc:
+            return [{
+                "message": _(failure_message),
+                "detail": str(exc),
+            }]
+
+
+class DeleteWorkforceTempDocumentMutation(BaseMutation):
+    _mutation_module = mutation_module
+    _mutation_class = "DeleteWorkforceTempDocumentMutation"
+
+    class Input(DeleteWorkforceTempDocumentInputType):
+        pass
+
+    @classmethod
+    def _validate_mutation(cls, user, **data):
+        if isinstance(user, AnonymousUser) or not user.id:
+            raise PermissionDenied(_("mutation.authentication_required"))
+
+    @classmethod
+    def _mutate(cls, user, **data):
+        failure_message = "workforce.mutation.failed_to_delete_workforce_temp_document"
+        try:
+            processed_data = {
+                k: v for k, v in data.items()
+                if k not in ["client_mutation_id", "client_mutation_label"]
+            }
+            service_instance = WorkforceTempDocumentServices(user)
+            return service_instance.delete_temp(processed_data)
+        except Exception as exc:
+            return [{
+                "message": _(failure_message),
+                "detail": str(exc),
+            }]
 
 class CreateWorkforceDocumentVerifyMutation(BaseMutation):
     _mutation_module = mutation_module

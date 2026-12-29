@@ -24,16 +24,20 @@ class WorkforceDocumentServices(BaseService):
         return query
 
     def create(self, obj_data):
-        holder_id = obj_data.get("holder_id")
         app_id = obj_data.get("workforce_application_id")
         path = obj_data.get("path")
+        document_type = obj_data.get("document_type")
 
-        if not holder_id and app_id and path:
-            existing_doc = WorkforceDocument.objects.filter(
-                workforce_application_id=app_id,
-                path=path,
-                is_deleted=False
-            ).first()
+        if app_id and path:
+            filters = {
+                "workforce_application_id": app_id,
+                "path": path,
+                "is_deleted": False,
+            }
+            if document_type:
+                filters["document_type"] = document_type
+
+            existing_doc = WorkforceDocument.objects.filter(**filters).first()
 
             if existing_doc:
                 obj_data["id"] = existing_doc.id

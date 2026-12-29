@@ -291,6 +291,27 @@ class WorkforceDocumentInputType(OpenIMISMutation.Input):
     verify_request_reason = graphene.String()
 
 
+class WorkforceTempDocumentInputType(OpenIMISMutation.Input):
+    id = graphene.String(required=False)
+    workforce_application_id = graphene.String(required=True)
+    workforce_document_type_id = graphene.String(required=False)
+    form_step_no = graphene.String(required=False)
+    field_key = graphene.String(required=True)
+    document_type = graphene.String(required=True)
+    upload_category = graphene.String(required=False)
+    item_index = graphene.Int(required=False)
+    file_name = graphene.String(required=True)
+    path = graphene.String(required=True)
+    url = graphene.String(required=True)
+    holder_id = graphene.String(required=False)
+
+
+class DeleteWorkforceTempDocumentInputType(OpenIMISMutation.Input):
+    id = graphene.String(required=False)
+    workforce_application_id = graphene.String(required=False)
+    field_key = graphene.String(required=False)
+
+
 class WorkforceBankInputType(OpenIMISMutation.Input):
     id = graphene.String(required=False)
     name_en = graphene.String(required=True)

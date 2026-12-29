@@ -782,6 +782,23 @@ class WorkforceDocumentGQLType(DjangoObjectType):
         }
 
 
+class WorkforceTempDocumentGQLType(DjangoObjectType):
+    class Meta:
+        model = WorkforceTempDocument
+        interfaces = (graphene.relay.Node,)
+        connection_class = ExtendedConnection
+        filter_fields = {
+            "id": ["exact"],
+            "workforce_application_id": ["exact"],
+            "workforce_document_type_id": ["exact"],
+            "form_step_no": ["exact"],
+            "field_key": ["exact"],
+            "document_type": ["exact", "icontains"],
+            "upload_category": ["exact"],
+            "item_index": ["exact"],
+        }
+
+
 class WorkforceDocumentTypeGQLType(DjangoObjectType):
     class Meta:
         model = WorkforceDocumentType

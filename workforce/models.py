@@ -624,6 +624,54 @@ class WorkforceDocument(HistoryModel):
         # ]
 
 
+class WorkforceTempDocument(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    workforce_application = models.ForeignKey(
+        "WorkforceApplication",
+        models.DO_NOTHING,
+        blank=False,
+        null=False,
+        related_name="temp_documents",
+    )
+    workforce_document_type = models.ForeignKey(
+        "WorkforceDocumentType",
+        models.DO_NOTHING,
+        blank=True,
+        null=True,
+        related_name="temp_document_types",
+    )
+    form_step_no = models.CharField(max_length=100, null=True, blank=True)
+    field_key = models.CharField(max_length=255, null=False, blank=False)
+    document_type = models.CharField(max_length=512, null=False, blank=False)
+    upload_category = models.CharField(max_length=50, null=False, default="applicant")
+    item_index = models.IntegerField(null=True, blank=True)
+    file_name = models.CharField(max_length=512, null=False, blank=False)
+    path = models.CharField(max_length=512, null=False, blank=False)
+    url = models.CharField(max_length=512, null=False, blank=False)
+    holder = models.ForeignKey(
+        InteractiveUser,
+        models.DO_NOTHING,
+        blank=True,
+        null=True,
+        related_name="temp_document_owner",
+    )
+    date_created = models.DateTimeField(auto_now_add=True)
+    date_updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        managed = True
+        db_table = "workforce_temp_documents"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["workforce_application", "field_key"],
+                name="unique_temp_doc_per_app_field",
+            )
+        ]
+        indexes = [
+            models.Index(fields=["workforce_application", "form_step_no"]),
+        ]
+
+
 
 class Bank(HistoryModel):
     name_bn = models.CharField(max_length=255, null=True, blank=True)

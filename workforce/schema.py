@@ -85,6 +85,10 @@ class Query(graphene.ObjectType):
         workforce_factory_id= graphene.String(),
         orderBy=graphene.List(of_type=graphene.String),
     )
+    workforce_temp_documents = OrderedDjangoFilterConnectionField(
+        WorkforceTempDocumentGQLType,
+        orderBy=graphene.List(of_type=graphene.String),
+    )
     workforce_banks = OrderedDjangoFilterConnectionField(
         WorkforceBankGQLType,
         orderBy=graphene.List(of_type=graphene.String),
@@ -627,6 +631,11 @@ class Query(graphene.ObjectType):
         query = service.get(**kwargs)
         if workforce_factory_id:
             query= query.filter(factory_id=workforce_factory_id)
+        return gql_optimizer.query(query, info)
+
+    def resolve_workforce_temp_documents(self, info, **kwargs):
+        service = WorkforceTempDocumentServices(info.context.user)
+        query = service.get(**kwargs)
         return gql_optimizer.query(query, info)
 
     def resolve_workforce_banks(self, info, get_unique=None, **kwargs):
@@ -2226,6 +2235,8 @@ class Mutation(graphene.ObjectType):
 
     create_workforce_document = CreateWorkforceDocumentMutation.Field()
     update_workforce_document = UpdateWorkforceDocumentMutation.Field()
+    upsert_workforce_temp_document = UpsertWorkforceTempDocumentMutation.Field()
+    delete_workforce_temp_document = DeleteWorkforceTempDocumentMutation.Field()
 
     create_workforce_document_verify = CreateWorkforceDocumentVerifyMutation.Field()
     update_workforce_document_verify = UpdateWorkforceDocumentVerifyMutation.Field()
